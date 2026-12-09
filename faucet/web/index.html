@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PQ-Chain Faucet</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1>PQ-Chain Faucet</h1>
+    <p class="sub" id="net">Loading…</p>
+  </header>
+
+  <form id="form" autocomplete="off">
+    <label for="addr">Your address</label>
+    <input id="addr" name="address" placeholder="0x…" spellcheck="false" maxlength="42" required>
+    <button id="go" type="submit" disabled>Send me <span id="amt">…</span> PQC</button>
+    <p id="msg" class="msg" role="status" aria-live="polite"></p>
+  </form>
+
+  <dl class="facts">
+    <div><dt>Per claim</dt><dd id="f-amt">–</dd></div>
+    <div><dt>Limit</dt><dd id="f-limit">–</dd></div>
+    <div><dt>Faucet balance</dt><dd id="f-bal">–</dd></div>
+    <div><dt>Block</dt><dd id="f-block">–</dd></div>
+  </dl>
+
+  <footer>
+    <p>Faucet address <code id="f-addr">–</code></p>
+    <p>Test coins only: they have no value. Please send back what you don't need.</p>
+  </footer>
+</main>
+</body>
+</html>

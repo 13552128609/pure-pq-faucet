@@ -1,0 +1,31 @@
+:root {
+  --bg: #f6f7f9; --card: #ffffff; --fg: #15181d; --muted: #5d6673; --line: #dfe3e8;
+  --accent: #2357d8; --accent-fg: #ffffff; --ok: #12784a; --err: #b42318;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1216; --card: #171b21; --fg: #e8ebef; --muted: #9aa4b1; --line: #2a313a;
+          --accent: #6c94ff; --accent-fg: #0b0e12; --ok: #4cc38a; --err: #ff7b72; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 560px; margin: 0 auto; padding: 48px 16px; }
+h1 { margin: 0; font-size: 28px; letter-spacing: -0.01em; }
+.sub { margin: 4px 0 28px; color: var(--muted); }
+form { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+label { display: block; font-weight: 600; margin-bottom: 8px; }
+input { width: 100%; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
+  color: var(--fg); font: 15px ui-monospace, SFMono-Regular, Menlo, monospace; }
+input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+button { margin-top: 14px; width: 100%; padding: 12px; border: 0; border-radius: 8px; background: var(--accent);
+  color: var(--accent-fg); font-weight: 600; font-size: 16px; cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+.msg { min-height: 1.5em; margin: 14px 0 0; overflow-wrap: anywhere; }
+.msg.ok { color: var(--ok); } .msg.err { color: var(--err); }
+.msg a { color: inherit; }
+.facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 20px 0; }
+.facts div { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+dt { color: var(--muted); font-size: 13px; } dd { margin: 2px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+footer { color: var(--muted); font-size: 14px; }
+code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }

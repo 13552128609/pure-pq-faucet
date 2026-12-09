@@ -1,0 +1,4 @@
+bin/
+*.state.json
+faucet-state.json
+.devnet/
