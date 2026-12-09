@@ -19,26 +19,102 @@ go build -o bin/ ./cmd/pqfaucet
 go test ./...
 ```
 
-## 运行
+## 启动：devnet（本机开发）
+
+devnet 的 genesis 已给几个账户预分配了余额，直接拿其中一个当水龙头账户即可。
 
 ```bash
-# 1. 准备一个有余额的账户（testnet 可在 genesis 时用 --alloc 预分配，或从别的账户转入）
-pqwallet new --dir faucet-key            # 默认 SLH-DSA-SHAKE-128s
+# 1. 启动本机 devnet（在 pure-pq-chain 目录；首次运行自动生成密钥、genesis 和有余额的账户）
+cd ../pure-pq-chain
+./scripts/devnet.sh start
+./scripts/devnet.sh status                  # 高度在涨即正常
+grep '^account' devnet7/create.log          # 有余额的账户及其 keystore 文件
 
-# 2. 启动
-PQ_PASSWORD=... ./bin/pqfaucet --network testnet --rpc http://127.0.0.1:8545 \
-    --key faucet-key/UTC--*.json --amount 10 --explorer https://explorer.example
+# 2. 启动水龙头（回到 pure-pq-faucet 目录）
+cd ../pure-pq-faucet
+go build -o bin/ ./cmd/pqfaucet
+./bin/pqfaucet --network devnet \
+    --rpc http://127.0.0.1:8545 \
+    --key ../pure-pq-chain/devnet7/keystore/UTC--*-8d44bc7cde46ffe88c475346534e3c024dac3766.json \
+    --password-file ../pure-pq-chain/devnet7/password.txt \
+    --state devnet-state.json
 ```
 
 浏览器打开 `http://127.0.0.1:8090`。
 
-本机 devnet 试用：
+- `--key` 换成 `create.log` 里任意一个 `account` 的 keystore；**不要用 `validator*` 目录下的验证者密钥**
+- 本机反复测试时可放宽限制：`--cooldown 1m --ip-claims 0 --pow-bits 0`
+- 重建 devnet（`devnet.sh reset`）后账户地址会变，`--key` 要跟着换，旧的 `--state` 文件可以删掉
+- devnet 端口改过（`HTTP_BASE`）时，`--rpc` 跟着改
+
+## 启动：testnet（对外服务）
+
+部署结构：水龙头 → 本机的一个**非验证者全节点**（HTTP RPC 只监听 127.0.0.1）→ testnet；对外只暴露 nginx。不要连验证者的 RPC，也不要用验证者密钥。
+
+**1. 准备水龙头账户并充值**
 
 ```bash
-(cd ../pure-pq-chain && ./scripts/devnet.sh start)
-./bin/pqfaucet --network devnet --key ../pure-pq-chain/devnet7/keystore/UTC--*8d44bc7c*.json \
-    --password-file ../pure-pq-chain/devnet7/password.txt
+cd ../pure-pq-chain && go build -o bin/ ./cmd/...
+./bin/pqwallet new --dir ~/pq-faucet/key              # SLH-DSA-SHAKE-128s，记下地址
+printf '%s' '密码' > ~/pq-faucet/password.txt && chmod 600 ~/pq-faucet/password.txt
 ```
+
+给这个地址打币：生成 genesis 时由协调人加 `--alloc 0x水龙头地址=数量`；或者 testnet 已经在跑时，从有余额的账户转入：
+
+```bash
+./bin/pqwallet transfer --rpc http://<任一节点>:8545 --key 有余额的keystore.json --to 0x水龙头地址 --value 100000 --wait
+```
+
+**2. 在同一台机器上跑一个 testnet 全节点**
+
+```bash
+cp networks/testnet/node.env.example ~/pq-faucet/node.env
+# 编辑 node.env：GENESIS 指向公布的 testnet genesis；VALIDATOR_KEY / NODEKEY / PSK_FILE 留空（全节点）；
+# PEERS 填哨兵或公网节点 host:port；HTTP=127.0.0.1:8545；MODE=pruned 即可（水龙头不需要历史）
+./scripts/node.sh -c ~/pq-faucet/node.env start
+./scripts/node.sh -c ~/pq-faucet/node.env status       # 等同步到最新高度
+```
+
+**3. 启动水龙头**
+
+```bash
+cd ../pure-pq-faucet && go build -o bin/ ./cmd/pqfaucet
+./bin/pqfaucet --network testnet \
+    --rpc http://127.0.0.1:8545 \
+    --key ~/pq-faucet/key/UTC--*.json \
+    --password-file ~/pq-faucet/password.txt \
+    --state ~/pq-faucet/state.json \
+    --listen 127.0.0.1:8090 \
+    --amount 10 --cooldown 24h --ip-claims 3 --pow-bits 18 \
+    --explorer https://<浏览器域名>
+```
+
+启动日志打印水龙头地址、余额和每次数额；节点的 chainId 不是 9999 时直接报错退出。`curl http://127.0.0.1:8090/healthz` 返回 `{"status":"ok"}` 即正常。
+
+**4. 用 systemd 常驻**（`/etc/systemd/system/pqfaucet.service`）
+
+```ini
+[Unit]
+Description=PQ-Chain testnet faucet
+After=network-online.target
+
+[Service]
+User=pqfaucet
+ExecStart=/opt/pqfaucet/bin/pqfaucet --network testnet --rpc http://127.0.0.1:8545 \
+    --key /home/pqfaucet/pq-faucet/key/UTC--2026-12-09T00-00-00--xxxx.json \
+    --password-file /home/pqfaucet/pq-faucet/password.txt \
+    --state /home/pqfaucet/pq-faucet/state.json \
+    --listen 127.0.0.1:8090 --explorer https://<浏览器域名>
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+systemd 不展开通配符，`--key` 要写完整文件名。然后 `systemctl enable --now pqfaucet`，`journalctl -u pqfaucet -f` 看发放记录。最后按下文配置 nginx 对外提供 HTTPS。
+
+余额不足时网页显示"水龙头已空"并停止发放，从别的账户往水龙头地址转币即可恢复，无需重启。
 
 ### 参数
 
