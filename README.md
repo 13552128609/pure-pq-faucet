@@ -40,7 +40,7 @@ go build -o bin/ ./cmd/pqfaucet
     --state devnet-state.json
 ```
 
-浏览器打开 `http://127.0.0.1:8090`。
+浏览器打开 `http://127.0.0.1:9545`。
 
 - `--key` 换成 `create.log` 里任意一个 `account` 的 keystore；**不要用 `validator*` 目录下的验证者密钥**
 - 本机反复测试时可放宽限制：`--cooldown 1m --ip-claims 0 --pow-bits 0`
@@ -84,12 +84,12 @@ cd ../pure-pq-faucet && go build -o bin/ ./cmd/pqfaucet
     --key ~/pq-faucet/key/UTC--*.json \
     --password-file ~/pq-faucet/password.txt \
     --state ~/pq-faucet/state.json \
-    --listen 127.0.0.1:8090 \
+    --listen 127.0.0.1:9545 \
     --amount 10 --cooldown 24h --ip-claims 3 --pow-bits 18 \
     --explorer https://<浏览器域名>
 ```
 
-启动日志打印水龙头地址、余额和每次数额；节点的 chainId 不是 9999 时直接报错退出。`curl http://127.0.0.1:8090/healthz` 返回 `{"status":"ok"}` 即正常。
+启动日志打印水龙头地址、余额和每次数额；节点的 chainId 不是 9999 时直接报错退出。`curl http://127.0.0.1:9545/healthz` 返回 `{"status":"ok"}` 即正常。
 
 **4. 用 systemd 常驻**（`/etc/systemd/system/pqfaucet.service`）
 
@@ -104,7 +104,7 @@ ExecStart=/opt/pqfaucet/bin/pqfaucet --network testnet --rpc http://127.0.0.1:85
     --key /home/pqfaucet/pq-faucet/key/UTC--2026-12-09T00-00-00--xxxx.json \
     --password-file /home/pqfaucet/pq-faucet/password.txt \
     --state /home/pqfaucet/pq-faucet/state.json \
-    --listen 127.0.0.1:8090 --explorer https://<浏览器域名>
+    --listen 127.0.0.1:9545 --explorer https://<浏览器域名>
 Restart=on-failure
 RestartSec=5
 
@@ -123,7 +123,7 @@ systemd 不展开通配符，`--key` 要写完整文件名。然后 `systemctl e
 | `--rpc` | `http://127.0.0.1:8545` | 节点 JSON-RPC；只连一个节点 |
 | `--network` | `testnet` | `devnet` 或 `testnet`，须与节点 chainId 一致 |
 | `--key` / `--password-file` | | 水龙头 keystore；密码也可用环境变量 `PQ_PASSWORD` |
-| `--listen` | `127.0.0.1:8090` | HTTP 监听地址 |
+| `--listen` | `127.0.0.1:9545` | HTTP 监听地址 |
 | `--amount` | `10` | 每次发放的 PQC |
 | `--cooldown` | `24h` | 同一地址 / IP 再次领取的间隔 |
 | `--ip-claims` | `3` | 每个 IP 每个冷却期最多领取次数，0 = 不限 |
@@ -144,7 +144,7 @@ systemd 不展开通配符，`--key` 要写完整文件名。然后 `systemctl e
 
 ```nginx
 location / {
-    proxy_pass http://127.0.0.1:8090;
+    proxy_pass http://127.0.0.1:9545;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_read_timeout 180s;   # 领取请求要等签名和提交，SLH-DSA-128s 约 1–2 秒，排队时更久
 }

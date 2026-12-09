@@ -39,7 +39,7 @@ func run() error {
 	network := flag.String("network", "testnet", "devnet or testnet (the node's chain ID must match; mainnet is refused)")
 	keyFile := flag.String("key", "", "faucet keystore file (required)")
 	pwFile := flag.String("password-file", "", "keystore password file (else env PQ_PASSWORD)")
-	listen := flag.String("listen", "127.0.0.1:8090", "HTTP listen address")
+	listen := flag.String("listen", "127.0.0.1:9545", "HTTP listen address")
 	amountS := flag.String("amount", "10", "PQC per claim")
 	cooldown := flag.Duration("cooldown", 24*time.Hour, "time before the same address (or IP) may claim again")
 	ipClaims := flag.Int("ip-claims", 3, "claims per client IP (IPv6 per /64) per cooldown; 0 = no IP limit")
