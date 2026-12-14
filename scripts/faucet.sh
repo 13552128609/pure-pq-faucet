@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# One-command faucet: finds the network directory made by pqwallet init / devnet.sh
+# (genesis.json + keystore/ + password.txt), and runs pqfaucet with its first keystore account.
+#
+#   ./scripts/faucet.sh start         build if needed, start in the background
+#   ./scripts/faucet.sh run           run in the foreground (for systemd / docker)
+#   ./scripts/faucet.sh stop
+#   ./scripts/faucet.sh status        pid, faucet address, balance, URL
+#   ./scripts/faucet.sh logs          follow the log
+#
+# Settings (environment variables; every one is optional):
+#   NET_DIR=../pure-pq-chain/devnet7      directory holding genesis.json, keystore/ and password.txt
+#   GENESIS=$NET_DIR/genesis.json         its chainId picks --network (7777 devnet, 9999 testnet; 8888 refused)
+#   KEY=<first file in $NET_DIR/keystore> faucet keystore
+#   PASSWORD_FILE=$NET_DIR/password.txt   keystore password
+#   RPC=http://127.0.0.1:8545  LISTEN=127.0.0.1:9545  EXPLORER=
+#   DATA=./faucet-data                    state file, log and pid file
+#   EXTRA_ARGS="--amount 5 --pow-bits 16" any other pqfaucet flags
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+NET_DIR=$(realpath -m "${NET_DIR:-$ROOT/../pure-pq-chain/devnet7}")
+GENESIS=$(realpath -m "${GENESIS:-$NET_DIR/genesis.json}")
+PASSWORD_FILE=$(realpath -m "${PASSWORD_FILE:-$NET_DIR/password.txt}")
+[ -z "${KEY:-}" ] || KEY=$(realpath -m "$KEY")
+RPC=${RPC:-http://127.0.0.1:8545}
+LISTEN=${LISTEN:-127.0.0.1:9545}
+EXPLORER=${EXPLORER:-}
+DATA=$(realpath -m "${DATA:-$ROOT/faucet-data}")
+EXTRA_ARGS=${EXTRA_ARGS:-}
+BIN=$ROOT/bin/pqfaucet
+PID=$DATA/pqfaucet.pid
+LOG=$DATA/pqfaucet.log
+
+die() { echo "error: $*" >&2; exit 1; }
+running() { [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; }
+tty_ok() { [ -t 0 ]; }
+
+# ask_file VAR "what" "hint": prompt for a file path until it exists (terminal only).
+ask_file() {
+  local var=$1 what=$2 hint=$3 v
+  tty_ok || die "$what not found: ${!var:-<none>} ($hint)"
+  echo "$what not found: ${!var:-<none>}" >&2
+  while :; do
+    read -r -e -p "Enter the path of the $what: " v </dev/tty || die "no input"
+    v=${v/#\~/$HOME}
+    [ -f "$v" ] && break
+    echo "  no such file: $v" >&2
+  done
+  printf -v "$var" '%s' "$(realpath "$v")"
+}
+
+first_key() { # first keystore file by name (= oldest, the names start with the creation time)
+  [ -d "$NET_DIR/keystore" ] || return 0
+  find "$NET_DIR/keystore" -maxdepth 1 -type f -name '*.json' | sort | head -n 1
+}
+
+network() { # chainId in genesis.json -> devnet / testnet
+  local id
+  id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["chainId"])' "$GENESIS") ||
+    die "cannot read chainId from $GENESIS"
+  case "$id" in
+    7777) echo devnet ;;
+    9999) echo testnet ;;
+    8888) die "$GENESIS is mainnet (chainId 8888); the faucet runs only on devnet / testnet" ;;
+    *) die "unknown chainId $id in $GENESIS" ;;
+  esac
+}
+
+build() { # skipped when the binary is newer than every source file (BUILD=1 forces)
+  if [ "${BUILD:-0}" != 1 ] && [ -x "$BIN" ] &&
+     [ -z "$(find "$ROOT/cmd" "$ROOT/faucet" "$ROOT/go.mod" -newer "$BIN" -print -quit)" ]; then
+    return 0
+  fi
+  echo "building $BIN ..."
+  (cd "$ROOT" && GOPROXY=${GOPROXY:-https://goproxy.cn,direct} go build -o bin/ ./cmd/pqfaucet)
+}
+
+args() {
+  [ -f "$GENESIS" ] || ask_file GENESIS "genesis file (genesis.json)" "set NET_DIR or GENESIS"
+  NETWORK=$(network)
+
+  KEY=${KEY:-$(first_key)}
+  [ -f "$KEY" ] || ask_file KEY "faucet keystore file (UTC--...json)" "set NET_DIR or KEY"
+
+  local pw_args=(--password-file "$PASSWORD_FILE") pw_src=$PASSWORD_FILE
+  if [ ! -f "$PASSWORD_FILE" ]; then
+    if [ -n "${PQ_PASSWORD+x}" ]; then
+      pw_args=() pw_src="env PQ_PASSWORD"
+    elif tty_ok; then
+      echo "password file not found: $PASSWORD_FILE" >&2
+      read -r -s -p "Enter the keystore password for $(basename "$KEY"): " PQ_PASSWORD </dev/tty || die "no input"
+      echo >&2
+      export PQ_PASSWORD
+      pw_args=() pw_src="typed in"
+    else
+      die "password file $PASSWORD_FILE not found (set PASSWORD_FILE or PQ_PASSWORD)"
+    fi
+  fi
+  PW_SRC=$pw_src
+
+  mkdir -p "$DATA"
+  # shellcheck disable=SC2206
+  CMD=("$BIN" --network "$NETWORK" --rpc "$RPC" --key "$KEY" "${pw_args[@]}"
+       --listen "$LISTEN" --state "$DATA/state.json" --explorer "$EXPLORER" $EXTRA_ARGS)
+}
+
+banner() {
+  echo "network:  $NETWORK ($GENESIS)"
+  echo "key:      $KEY"
+  echo "password: $PW_SRC"
+  echo "node:     $RPC"
+}
+
+url() { echo "http://${LISTEN/0.0.0.0/127.0.0.1}"; }
+
+cmd_start() {
+  running && { echo "already running (pid $(cat "$PID")) at $(url)"; return 0; }
+  build
+  args
+  banner
+  nohup "${CMD[@]}" >>"$LOG" 2>&1 &
+  echo $! >"$PID"
+  for _ in $(seq 1 30); do # wait until it answers, or report why it exited
+    if ! running; then
+      tail -n 20 "$LOG" >&2
+      rm -f "$PID"
+      die "pqfaucet exited (log: $LOG)"
+    fi
+    curl -fs -m 2 "$(url)/healthz" >/dev/null 2>&1 && break
+    sleep 1
+  done
+  echo "started (pid $(cat "$PID")): $(url)   log: $LOG"
+}
+
+cmd_run() {
+  build
+  args
+  banner
+  exec "${CMD[@]}"
+}
+
+cmd_stop() {
+  if ! running; then echo "not running"; rm -f "$PID"; return 0; fi
+  local p; p=$(cat "$PID")
+  kill "$p"
+  for _ in $(seq 1 20); do kill -0 "$p" 2>/dev/null || break; sleep 0.5; done
+  kill -0 "$p" 2>/dev/null && kill -9 "$p"
+  rm -f "$PID"
+  echo "stopped"
+}
+
+cmd_status() {
+  if ! running; then echo "not running"; return 1; fi
+  echo "running (pid $(cat "$PID")): $(url)"
+  curl -fs -m 5 "$(url)/api/info" | python3 -c 'import json,sys
+i=json.load(sys.stdin)
+print("network:  %s (chain %s)" % (i["network"], i["chainId"]))
+print("address:  %s" % i["address"])
+print("balance:  %s %s" % (i.get("balance", "node unreachable"), i["symbol"]))
+print("per claim: %s %s, block %s" % (i["amount"], i["symbol"], i.get("blockNumber", "-")))' ||
+    echo "(not answering on $(url))"
+}
+
+case "${1:-}" in
+  start) cmd_start ;;
+  run) cmd_run ;;
+  stop) cmd_stop ;;
+  restart) cmd_stop; cmd_start ;;
+  status) cmd_status ;;
+  logs) exec tail -n 50 -f "$LOG" ;;
+  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

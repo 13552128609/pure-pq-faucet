@@ -2,3 +2,4 @@ bin/
 *.state.json
 faucet-state.json
 .devnet/
+faucet-data/

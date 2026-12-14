@@ -19,6 +19,35 @@ go build -o bin/ ./cmd/pqfaucet
 go test ./...
 ```
 
+## 一键启动：`scripts/faucet.sh`
+
+```bash
+./scripts/faucet.sh start      # 需要时自动编译，后台启动，等到能访问后打印地址
+./scripts/faucet.sh status     # 进程、水龙头地址、余额、当前高度
+./scripts/faucet.sh logs       # 跟踪日志（每次发放一行）
+./scripts/faucet.sh stop       # 停止；restart 重启；run 前台运行（给 systemd / docker 用）
+```
+
+默认读取本机 `../pure-pq-chain/devnet7`（`pqwallet init` / `devnet.sh` 生成的目录）：
+
+| 读什么 | 默认 | 覆盖方式 |
+| --- | --- | --- |
+| 网络 | `genesis.json` 里的 chainId：7777 → devnet，9999 → testnet，8888（mainnet）拒绝 | `GENESIS=...` |
+| 水龙头账户 | `keystore/` 下按文件名排序的**第一个**文件（即最早生成的账户） | `KEY=...` |
+| 密码 | `password.txt` | `PASSWORD_FILE=...` 或 `PQ_PASSWORD=...` |
+| 目录 | `../pure-pq-chain/devnet7` | `NET_DIR=...`（一次换掉上面三项的默认位置） |
+
+其他设置：`RPC`（默认 `http://127.0.0.1:8545`）、`LISTEN`（默认 `127.0.0.1:9545`）、`EXPLORER`、`DATA`（领取记录、日志、pid 文件，默认 `./faucet-data`）、`EXTRA_ARGS`（其他 pqfaucet 参数，如 `"--amount 5 --pow-bits 16"`）。
+
+**缺文件时提示输入**：在终端里运行时，找不到 genesis 或 keystore 会提示输入路径（路径不存在会再问一次），找不到密码文件会提示输入密码（不回显，只传给本次启动的进程，不写入磁盘）。不在终端里运行（systemd、cron、管道）时不会等待输入，直接报错并说明该设置哪个变量。
+
+```bash
+NET_DIR=~/pq-testnet RPC=http://127.0.0.1:8545 EXPLORER=https://<浏览器域名> ./scripts/faucet.sh start   # testnet 示例
+KEY=~/pq-faucet/key/UTC--xxx.json ./scripts/faucet.sh start                                             # 指定账户，密码现场输入
+```
+
+下面是不用脚本、手动启动的方式。
+
 ## 启动：devnet（本机开发）
 
 devnet 的 genesis 已给几个账户预分配了余额，直接拿其中一个当水龙头账户即可。
@@ -35,7 +64,7 @@ cd ../pure-pq-faucet
 go build -o bin/ ./cmd/pqfaucet
 ./bin/pqfaucet --network devnet \
     --rpc http://127.0.0.1:8545 \
-    --key ../pure-pq-chain/devnet7/keystore/UTC--*-8d44bc7cde46ffe88c475346534e3c024dac3766.json \
+    --key "$(ls ../pure-pq-chain/devnet7/keystore/*.json | head -n 1)" \
     --password-file ../pure-pq-chain/devnet7/password.txt \
     --state devnet-state.json
 ```
