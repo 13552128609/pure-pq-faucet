@@ -35,6 +35,7 @@ type job struct {
 	ctx  context.Context
 	to   common.Address
 	val  *big.Int
+	data []byte // nil = plain coin transfer
 	done chan result
 }
 
@@ -54,7 +55,18 @@ func NewSender(c *client.Client, key *pq.PrivateKey, chainID, gasPrice *big.Int,
 // Send queues a transfer and waits until it is accepted by the node's pool
 // (not until it is mined). It fails fast with ErrBusy when the queue is full.
 func (s *Sender) Send(ctx context.Context, to common.Address, val *big.Int) (*types.Transaction, error) {
-	j := &job{ctx: ctx, to: to, val: val, done: make(chan result, 1)}
+	return s.enqueue(&job{ctx: ctx, to: to, val: val})
+}
+
+// Call queues a contract call (e.g. an ERC-20 transfer) carrying no value;
+// its gas limit is estimated with 20% headroom.
+func (s *Sender) Call(ctx context.Context, contract common.Address, data []byte) (*types.Transaction, error) {
+	return s.enqueue(&job{ctx: ctx, to: contract, val: new(big.Int), data: data})
+}
+
+func (s *Sender) enqueue(j *job) (*types.Transaction, error) {
+	ctx := j.ctx
+	j.done = make(chan result, 1)
 	select {
 	case s.jobs <- j:
 	default:
@@ -120,8 +132,16 @@ func (s *Sender) sendOnce(j *job) (*types.Transaction, error) {
 		return nil, fmt.Errorf("nonce: %w", err)
 	}
 	to := j.to
+	gas := core.IntrinsicGas(nil)
+	if j.data != nil {
+		g, err := s.c.EstimateGas(ctx, s.key.Address(), &to, j.data, j.val)
+		if err != nil {
+			return nil, fmt.Errorf("estimate gas: %w", err)
+		}
+		gas = g + g/5
+	}
 	tx, err := types.SignTx(types.NewTx(types.TxData{
-		ChainID: s.chainID, Nonce: nonce, GasPrice: gp, Gas: core.IntrinsicGas(nil), To: &to, Value: j.val,
+		ChainID: s.chainID, Nonce: nonce, GasPrice: gp, Gas: gas, To: &to, Value: j.val, Data: j.data,
 	}), s.key)
 	if err != nil {
 		return nil, fmt.Errorf("sign: %w", err)

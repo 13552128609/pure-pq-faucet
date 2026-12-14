@@ -16,6 +16,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/wanchain/pure-pq-chain/client"
+	"github.com/wanchain/pure-pq-chain/core/types"
 )
 
 //go:embed web
@@ -29,6 +30,7 @@ type Config struct {
 	Reserve         *big.Int // stop paying when the faucet would drop below this
 	Explorer        string   // base URL, e.g. https://explorer.example; "" = no links
 	TrustedProxies  []*net.IPNet
+	Token           *Token // optional ERC-20 also handed out; nil = coin only
 }
 
 type Server struct {
@@ -37,21 +39,30 @@ type Server struct {
 	from    common.Address
 	sender  *Sender
 	limiter *Limiter
+	tokLim  *Limiter // token claims have their own cooldowns
 	pow     *PoW
 
 	balMu sync.Mutex
 	bal   *big.Int
 	balAt time.Time
 	head  uint64
-	page  []byte
+
+	tokBal   *big.Int
+	tokBalAt time.Time
+
+	page []byte
 }
 
-func NewServer(cfg Config, c *client.Client, from common.Address, sender *Sender, limiter *Limiter, pow *PoW) *Server {
+// NewServer builds the faucet. tokenLimiter is required when cfg.Token is set.
+func NewServer(cfg Config, c *client.Client, from common.Address, sender *Sender, limiter, tokenLimiter *Limiter, pow *PoW) *Server {
 	page, err := webFS.ReadFile("web/index.html")
 	if err != nil {
 		panic(err)
 	}
-	return &Server{cfg: cfg, c: c, from: from, sender: sender, limiter: limiter, pow: pow, page: page}
+	if cfg.Token != nil && tokenLimiter == nil {
+		panic("faucet: token configured without a token limiter")
+	}
+	return &Server{cfg: cfg, c: c, from: from, sender: sender, limiter: limiter, tokLim: tokenLimiter, pow: pow, page: page}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -137,16 +148,55 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		out["blockNumber"] = head
 		out["empty"] = bal.Cmp(s.needed()) < 0
 	}
+	if t := s.cfg.Token; t != nil {
+		ti := map[string]any{
+			"address":  t.Address.Hex(),
+			"symbol":   t.Symbol,
+			"decimals": t.Decimals,
+			"amount":   t.Format(t.Amount),
+		}
+		if t.MaxRecipientBal != nil {
+			ti["maxRecipientBalance"] = t.Format(t.MaxRecipientBal)
+		}
+		if tb, err := s.tokenBalance(ctx, false); err != nil {
+			log.Printf("info: token balance: %v", err)
+		} else {
+			ti["balance"] = t.Format(tb)
+			// Gas is paid in PQC, so the token side is empty without it too.
+			ti["empty"] = tb.Cmp(t.Amount) < 0 || bal == nil || bal.Cmp(s.feeNeeded()) < 0
+		}
+		out["token"] = ti
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
+// needed is the PQC balance a coin claim requires.
 func (s *Server) needed() *big.Int {
-	n := new(big.Int).Set(s.cfg.Amount)
-	n.Add(n, big.NewInt(1e15)) // headroom for the transfer fee
+	return new(big.Int).Add(s.cfg.Amount, s.feeNeeded())
+}
+
+// feeNeeded is the PQC a token claim requires: fee headroom plus the reserve.
+func (s *Server) feeNeeded() *big.Int {
+	n := big.NewInt(1e15) // headroom for the transaction fee
 	if s.cfg.Reserve != nil {
 		n.Add(n, s.cfg.Reserve)
 	}
 	return n
+}
+
+// tokenBalance returns the faucet's token balance, cached for a few seconds.
+func (s *Server) tokenBalance(ctx context.Context, fresh bool) (*big.Int, error) {
+	s.balMu.Lock()
+	defer s.balMu.Unlock()
+	if !fresh && s.tokBal != nil && time.Since(s.tokBalAt) < 5*time.Second {
+		return s.tokBal, nil
+	}
+	b, err := s.cfg.Token.BalanceOf(ctx, s.c, s.from)
+	if err != nil {
+		return nil, err
+	}
+	s.tokBal, s.tokBalAt = b, time.Now()
+	return b, nil
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
@@ -194,6 +244,7 @@ type claimReq struct {
 	Address   string `json:"address"`
 	Challenge string `json:"challenge"`
 	Nonce     string `json:"nonce"`
+	Asset     string `json:"asset"` // "" or "coin" = PQC; "token" = the configured ERC-20
 }
 
 func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
@@ -213,9 +264,36 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	tok := s.cfg.Token
+	lim := s.limiter
+	switch strings.ToLower(req.Asset) {
+	case "", "coin", "pqc":
+		tok = nil
+	case "token":
+		if tok == nil {
+			writeErr(w, http.StatusBadRequest, "this faucet hands out no token")
+			return
+		}
+		lim = s.tokLim
+	default:
+		if tok == nil || !strings.EqualFold(req.Asset, tok.Symbol) {
+			writeErr(w, http.StatusBadRequest, "unknown asset")
+			return
+		}
+		lim = s.tokLim
+	}
+	symbol, amount, format := "PQC", s.cfg.Amount, client.FormatCoin
+	if tok != nil {
+		symbol, amount, format = tok.Symbol, tok.Amount, tok.Format
+	}
+
 	ip := s.clientIP(r)
-	res, err := s.limiter.Reserve(strings.ToLower(addr.Hex()), IPKey(ip))
+	res, err := lim.Reserve(strings.ToLower(addr.Hex()), IPKey(ip))
 	if err != nil {
+		var el *ErrLimited
+		if errors.As(err, &el) {
+			el.Asset = symbol
+		}
 		writeErr(w, http.StatusTooManyRequests, err.Error())
 		return
 	}
@@ -231,32 +309,63 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	if s.cfg.MaxRecipientBal != nil {
-		bal, err := s.c.Balance(ctx, addr)
+	unreachable := func(what string, err error) {
+		log.Printf("claim %s %s: %s: %v", symbol, addr, what, err)
+		writeErr(w, http.StatusBadGateway, "node unreachable; try again later")
+	}
+	maxRecv := s.cfg.MaxRecipientBal
+	if tok != nil {
+		maxRecv = tok.MaxRecipientBal
+	}
+	if maxRecv != nil {
+		var bal *big.Int
+		if tok != nil {
+			bal, err = tok.BalanceOf(ctx, s.c, addr)
+		} else {
+			bal, err = s.c.Balance(ctx, addr)
+		}
 		if err != nil {
-			log.Printf("claim %s: balance: %v", addr, err)
-			writeErr(w, http.StatusBadGateway, "node unreachable; try again later")
+			unreachable("recipient balance", err)
 			return
 		}
-		if bal.Cmp(s.cfg.MaxRecipientBal) >= 0 {
-			writeErr(w, http.StatusBadRequest, "this address already holds "+client.FormatCoin(bal)+" PQC; the faucet is for empty accounts")
+		if bal.Cmp(maxRecv) >= 0 {
+			writeErr(w, http.StatusBadRequest, "this address already holds "+format(bal)+" "+symbol+"; the faucet is for empty accounts")
 			return
 		}
 	}
 	bal, _, err := s.balance(ctx, true)
 	if err != nil {
-		log.Printf("claim %s: faucet balance: %v", addr, err)
-		writeErr(w, http.StatusBadGateway, "node unreachable; try again later")
+		unreachable("faucet balance", err)
 		return
 	}
-	if bal.Cmp(s.needed()) < 0 {
+	need := s.needed()
+	if tok != nil {
+		need = s.feeNeeded()
+	}
+	if bal.Cmp(need) < 0 {
 		writeErr(w, http.StatusServiceUnavailable, "the faucet is empty")
 		return
 	}
+	if tok != nil {
+		tb, err := s.tokenBalance(ctx, true)
+		if err != nil {
+			unreachable("faucet token balance", err)
+			return
+		}
+		if tb.Cmp(tok.Amount) < 0 {
+			writeErr(w, http.StatusServiceUnavailable, "the faucet is out of "+symbol)
+			return
+		}
+	}
 
-	tx, err := s.sender.Send(ctx, addr, s.cfg.Amount)
+	var tx *types.Transaction
+	if tok != nil {
+		tx, err = s.sender.Call(ctx, tok.Address, TransferData(addr, tok.Amount))
+	} else {
+		tx, err = s.sender.Send(ctx, addr, s.cfg.Amount)
+	}
 	if err != nil {
-		log.Printf("claim %s from %s: %v", addr, ip, err)
+		log.Printf("claim %s %s from %s: %v", symbol, addr, ip, err)
 		if errors.Is(err, ErrBusy) {
 			writeErr(w, http.StatusServiceUnavailable, err.Error())
 		} else {
@@ -268,8 +377,8 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	if err := res.Commit(); err != nil {
 		log.Printf("claim %s: saving limiter state: %v", addr, err)
 	}
-	log.Printf("sent %s PQC to %s (ip %s) tx %s nonce %d", client.FormatCoin(s.cfg.Amount), addr, ip, tx.Hash(), tx.Nonce())
-	out := map[string]any{"tx": tx.Hash().Hex(), "to": addr.Hex(), "amount": client.FormatCoin(s.cfg.Amount)}
+	log.Printf("sent %s %s to %s (ip %s) tx %s nonce %d", format(amount), symbol, addr, ip, tx.Hash(), tx.Nonce())
+	out := map[string]any{"tx": tx.Hash().Hex(), "to": addr.Hex(), "amount": format(amount), "symbol": symbol}
 	if s.cfg.Explorer != "" {
 		out["link"] = strings.TrimRight(s.cfg.Explorer, "/") + "/tx/" + tx.Hash().Hex()
 	}

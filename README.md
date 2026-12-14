@@ -9,6 +9,7 @@ PQ-Chain（纯抗量子链，代码在 [pure-pq-chain](../pure-pq-chain)）devne
 - 拒绝零地址、预编译和系统合约（`0x…fa01` 等，低于 `0x10000` 的地址）以及水龙头自己的地址
 - 转账由一个 goroutine 串行签名提交，nonce 每次取节点的 pending nonce（交易池同步接收并计入池内交易），并发领取不会撞 nonce；某账户在池里已有 64 笔待打包时，等出块后重试而不是失败
 - 先预留额度、发送成功才写入记录，发送失败自动退回额度
+- 可选同时发放 ERC-20 测试代币（PUSDT，PQ USDT，6 位小数），默认每次 **1000 个**：网页上选"10 PQC"或"1000 PUSDT"；代币从水龙头账户自己的代币余额里 `transfer`（不增发），gas 用 PQC 支付；代币和 PQC 的冷却期分开计算（同一地址 24 小时内两种各领一次），见下文[发放 PUSDT 代币](#发放-pusdt-代币)
 
 ## 构建
 
@@ -52,6 +53,7 @@ started (pid 12345): http://127.0.0.1:9545
 | 水龙头账户 | `keystore/` 下按文件名排序的**第一个**文件（即最早生成的账户） | `KEY=...` |
 | 密码 | `password.txt` | `PASSWORD_FILE=...` 或 `PQ_PASSWORD=...` |
 | 目录 | `../pure-pq-chain/devnet7` | `NET_DIR=...` |
+| PUSDT 代币 | `../pure-pq-dapp/pq-usdt/deploy-result.json` 里的合约地址（该文件的 chainId 与 genesis 一致、且节点上确有这个合约时才用；否则只发 PQC） | `TOKEN=0x...`；`TOKEN=none` 关闭；每次数额 `TOKEN_AMOUNT=1000` |
 
 **缺文件时提示输入**：选定的目录里找不到 genesis 或 keystore 时提示输入文件路径（路径不存在会再问一次），找不到密码文件时提示输入密码（不回显，只传给本次启动的进程，不写入磁盘）。
 
@@ -60,6 +62,26 @@ started (pid 12345): http://127.0.0.1:9545
 其他设置：`RPC`（默认 `http://127.0.0.1:8545`）、`LISTEN`（默认 `127.0.0.1:9545`）、`EXPLORER`、`DATA`（领取记录、日志、pid 文件，默认 `./faucet-data`）、`EXTRA_ARGS`（其他 pqfaucet 参数，如 `"--amount 5 --pow-bits 16"`）。
 
 下面是不用脚本、手动启动的方式。
+
+## 发放 PUSDT 代币
+
+PUSDT 合约在 [pure-pq-dapp/pq-usdt](../pure-pq-dapp/pq-usdt)，部署者（owner）拿到初始发行的 10 亿枚。水龙头用 `transfer` 从自己的余额里发，所以：
+
+1. 水龙头账户必须持有 PUSDT。devnet7 上 PUSDT 由 keystore 第一个账户部署，正好就是水龙头账户，无需额外操作；testnet 上请用部署者账户给水龙头地址转一笔 PUSDT，或者在部署时让 `initialMint` 直接发到水龙头地址
+2. 启动时加 `--token <合约地址>`（一键脚本会自动从 `deploy-result.json` 读取）：
+
+```bash
+./bin/pqfaucet --network devnet ... \
+    --token 0xebab4Cc0f9473d78fD552F243E762d23de0C197b \
+    --token-amount 1000 --token-max-recipient-balance 10000
+```
+
+启动时从合约读取 `symbol()` 和 `decimals()`，日志打印 `token PUSDT 0x…: 1000 per claim (faucet holds …)`；地址不是 ERC-20 合约时报错退出。
+
+- 每次发放 `--token-amount` 个（默认 1000），已持有 ≥ `--token-max-recipient-balance`（默认 10000）的地址不发
+- 代币领取记录单独保存在 `--state` 旁边的 `*.token.json`（如 `faucet-data/state.token.json`），冷却期和 IP 限制与 PQC 相同但分开计数
+- 代币余额不足或水龙头 PQC 不够付 gas 时，网页上代币选项显示"已发完"；PQC 选项不受影响
+- 一次代币转账约 55,000 gas（devnet 1 gwei 下约 0.000055 PQC）
 
 ## 启动：devnet（本机开发）
 
@@ -177,6 +199,9 @@ systemd 不展开通配符，`--key` 要写完整文件名。然后 `systemctl e
 | `--state` | `faucet-state.json` | 领取记录文件；空 = 只在内存 |
 | `--explorer` | | 区块浏览器地址，网页和接口返回 `/tx/<hash>` 链接 |
 | `--trusted-proxies` | `127.0.0.1/32,::1/128` | 信任其 `X-Forwarded-For` 的反向代理网段 |
+| `--token` | | 同时发放的 ERC-20 合约地址（如 PUSDT）；空 = 只发 PQC |
+| `--token-amount` | `1000` | 每次发放的代币数（按合约的 decimals 换算） |
+| `--token-max-recipient-balance` | `10000` | 接收地址代币余额达到此值时拒绝；空 = 不限 |
 
 **注意**：水龙头账户只能由这一个进程使用（否则 nonce 会冲突），也不要用验证者密钥。
 
@@ -196,9 +221,9 @@ location / {
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/info` | 网络、chainId、水龙头地址、余额、每次数额、冷却期、PoW 难度 |
+| GET | `/api/info` | 网络、chainId、水龙头地址、余额、每次数额、冷却期、PoW 难度；配置了代币时多一个 `token: {address, symbol, decimals, amount, balance, empty, maxRecipientBalance}` |
 | GET | `/api/challenge?address=0x…` | 取工作量证明挑战 `{challenge, bits}` |
-| POST | `/api/claim` | `{"address","challenge","nonce"}`，成功返回 `{tx, to, amount, link?}`；被限频返回 429 |
+| POST | `/api/claim` | `{"address","challenge","nonce","asset"}`，`asset` 为空或 `"coin"` 领 PQC，`"token"`（或代币符号如 `"PUSDT"`）领代币；成功返回 `{tx, to, amount, symbol, link?}`；被限频返回 429 |
 | GET | `/api/tx/<hash>` | `pending` / `success` / `failed` / `unknown` |
 | GET | `/healthz` | 节点可达时 200 |
 

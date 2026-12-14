@@ -38,10 +38,15 @@ type limiterState struct {
 type ErrLimited struct {
 	What  string // "address" or "ip"
 	Retry time.Duration
+	Asset string // what was claimed, for the message; "" = coins
 }
 
 func (e *ErrLimited) Error() string {
-	return fmt.Sprintf("this %s already received coins; try again in %s", e.What, human(e.Retry))
+	a := e.Asset
+	if a == "" {
+		a = "coins"
+	}
+	return fmt.Sprintf("this %s already received %s; try again in %s", e.What, a, human(e.Retry))
 }
 
 func human(d time.Duration) string {
@@ -112,12 +117,12 @@ func (l *Limiter) Reserve(addr, ip string) (*Reservation, error) {
 	defer l.mu.Unlock()
 	now := l.now()
 	if t, ok := l.addrs[addr]; ok && now.Sub(t) < l.Cooldown {
-		return nil, &ErrLimited{"address", l.Cooldown - now.Sub(t)}
+		return nil, &ErrLimited{What: "address", Retry: l.Cooldown - now.Sub(t)}
 	}
 	if l.IPClaims > 0 {
 		recent := l.recentLocked(ip, now)
 		if len(recent) >= l.IPClaims {
-			return nil, &ErrLimited{"IP", l.Cooldown - now.Sub(recent[0])}
+			return nil, &ErrLimited{What: "IP", Retry: l.Cooldown - now.Sub(recent[0])}
 		}
 	}
 	r := &Reservation{l: l, addr: addr, ip: ip, at: now}

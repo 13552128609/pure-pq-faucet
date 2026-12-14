@@ -17,7 +17,12 @@
   <form id="form" autocomplete="off">
     <label for="addr">Your address</label>
     <input id="addr" name="address" placeholder="0x…" spellcheck="false" maxlength="42" required>
-    <button id="go" type="submit" disabled>Send me <span id="amt">…</span> PQC</button>
+    <fieldset id="assets" class="assets" hidden>
+      <legend>What to receive</legend>
+      <label class="opt"><input type="radio" name="asset" value="coin" checked> <span id="opt-coin">PQC</span></label>
+      <label class="opt"><input type="radio" name="asset" value="token"> <span id="opt-token">Token</span></label>
+    </fieldset>
+    <button id="go" type="submit" disabled>Send me <span id="amt">…</span></button>
     <p id="msg" class="msg" role="status" aria-live="polite"></p>
   </form>
 
@@ -26,10 +31,13 @@
     <div><dt>Limit</dt><dd id="f-limit">–</dd></div>
     <div><dt>Faucet balance</dt><dd id="f-bal">–</dd></div>
     <div><dt>Block</dt><dd id="f-block">–</dd></div>
+    <div class="tok" hidden><dt>Token per claim</dt><dd id="f-tamt">–</dd></div>
+    <div class="tok" hidden><dt>Faucet token balance</dt><dd id="f-tbal">–</dd></div>
   </dl>
 
   <footer>
     <p>Faucet address <code id="f-addr">–</code></p>
+    <p class="tok" hidden>Token contract <code id="f-taddr">–</code></p>
     <p>Test coins only: they have no value. Please send back what you don't need.</p>
   </footer>
 </main>

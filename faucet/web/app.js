@@ -97,6 +97,31 @@ async function api(path, opts) {
   return body;
 }
 
+// The selected asset: "coin" (PQC) or "token" (the configured ERC-20).
+function asset() {
+  const el = document.querySelector('input[name="asset"]:checked');
+  return info && info.token && el ? el.value : "coin";
+}
+
+// Amount, symbol and empty flag of the selected asset.
+function selected() {
+  if (asset() === "token") return { amount: info.token.amount, symbol: info.token.symbol, empty: !!info.token.empty };
+  return { amount: info.amount, symbol: info.symbol, empty: !!info.empty };
+}
+
+function render() {
+  if (!info) return;
+  const sel = selected();
+  $("amt").textContent = sel.amount + " " + sel.symbol;
+  const busy = $("go").dataset.busy === "1";
+  $("go").disabled = busy || sel.empty || !!info.nodeError;
+  if (!busy) {
+    if (sel.empty) say("The faucet is out of " + sel.symbol + " right now.", "err");
+    else if ($("msg").dataset.empty === "1") say("");
+    $("msg").dataset.empty = sel.empty ? "1" : "";
+  }
+}
+
 async function loadInfo() {
   try {
     info = await api("/api/info");
@@ -105,15 +130,22 @@ async function loadInfo() {
     return;
   }
   $("net").textContent = info.network + " · chain ID " + info.chainId;
-  $("amt").textContent = info.amount;
   $("f-amt").textContent = info.amount + " " + info.symbol;
   $("f-limit").textContent = "1 per address per " + duration(info.cooldownSecs);
   $("f-addr").textContent = info.address;
   $("f-bal").textContent = info.balance != null ? Number(info.balance).toLocaleString() + " " + info.symbol : "node unreachable";
   $("f-block").textContent = info.blockNumber != null ? "#" + info.blockNumber.toLocaleString() : "–";
-  const busy = $("go").dataset.busy === "1";
-  $("go").disabled = busy || !!info.empty || !!info.nodeError;
-  if (info.empty && !busy) say("The faucet is empty right now.", "err");
+  const t = info.token;
+  $("assets").hidden = !t;
+  document.querySelectorAll(".tok").forEach((el) => { el.hidden = !t; });
+  if (t) {
+    $("opt-coin").textContent = info.amount + " " + info.symbol;
+    $("opt-token").textContent = t.amount + " " + t.symbol;
+    $("f-tamt").textContent = t.amount + " " + t.symbol;
+    $("f-tbal").textContent = t.balance != null ? Number(t.balance).toLocaleString() + " " + t.symbol : "–";
+    $("f-taddr").textContent = t.address;
+  }
+  render();
 }
 
 async function watch(hash, link) {
@@ -148,10 +180,10 @@ async function submit(ev) {
     say("Signing the transfer with SLH-DSA…");
     const r = await api("/api/claim", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ address, challenge, nonce }),
+      body: JSON.stringify({ address, challenge, nonce, asset: asset() }),
     });
     const link = r.link ? { href: r.link, text: "View transaction" } : null;
-    say("Sent " + r.amount + " " + info.symbol + ". Waiting for the next block… tx " + r.tx, "", link);
+    say("Sent " + r.amount + " " + (r.symbol || info.symbol) + ". Waiting for the next block… tx " + r.tx, "", link);
     await watch(r.tx, link);
   } catch (e) {
     say(e.message, "err");
@@ -162,5 +194,6 @@ async function submit(ev) {
 }
 
 $("form").addEventListener("submit", submit);
+document.querySelectorAll('input[name="asset"]').forEach((el) => el.addEventListener("change", render));
 loadInfo();
 setInterval(loadInfo, 15000);

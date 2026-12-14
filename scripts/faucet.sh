@@ -15,6 +15,10 @@
 #   KEY=<first file in $NET_DIR/keystore> faucet keystore
 #   PASSWORD_FILE=$NET_DIR/password.txt   keystore password
 #   RPC=http://127.0.0.1:8545  LISTEN=127.0.0.1:9545  EXPLORER=
+#   TOKEN=<PUSDT address>                 ERC-20 also handed out; default: the address in
+#                                         ../pure-pq-dapp/pq-usdt/deploy-result.json when it is on this chain;
+#                                         TOKEN=none turns it off
+#   TOKEN_AMOUNT=1000                     tokens per claim
 #   DATA=./faucet-data                    state file, log and pid file
 #   EXTRA_ARGS="--amount 5 --pow-bits 16" any other pqfaucet flags
 set -euo pipefail
@@ -28,6 +32,9 @@ PASSWORD_FILE_SET=${PASSWORD_FILE:-}
 RPC=${RPC:-http://127.0.0.1:8545}
 LISTEN=${LISTEN:-127.0.0.1:9545}
 EXPLORER=${EXPLORER:-}
+TOKEN=${TOKEN:-}
+TOKEN_AMOUNT=${TOKEN_AMOUNT:-1000}
+TOKEN_DEPLOY=$(realpath -m "$ROOT/../pure-pq-dapp/pq-usdt/deploy-result.json")
 DATA=$(realpath -m "${DATA:-$ROOT/faucet-data}")
 EXTRA_ARGS=${EXTRA_ARGS:-}
 BIN=$ROOT/bin/pqfaucet
@@ -99,6 +106,26 @@ network() { # chainId in genesis.json -> devnet / testnet
   esac
 }
 
+# default_token: the PUSDT address from pq-usdt's deploy-result.json, if that
+# deployment is for this genesis' chain and the contract exists on the node.
+default_token() {
+  [ -f "$TOKEN_DEPLOY" ] || return 0
+  python3 - "$TOKEN_DEPLOY" "$GENESIS" "$RPC" <<'PY' || true
+import json, sys, urllib.request
+d = json.load(open(sys.argv[1]))
+if str(d.get("chainId")) != str(json.load(open(sys.argv[2]))["chainId"]):
+    sys.exit(0)
+req = urllib.request.Request(sys.argv[3], json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_getCode",
+    "params": [d["address"], "latest"]}).encode(), {"Content-Type": "application/json"})
+try:
+    code = json.load(urllib.request.urlopen(req, timeout=5)).get("result") or "0x"
+except Exception:
+    sys.exit(0)
+if len(code) > 2:
+    print(d["address"])
+PY
+}
+
 build() { # skipped when the binary is newer than every source file (BUILD=1 forces)
   if [ "${BUILD:-0}" != 1 ] && [ -x "$BIN" ] &&
      [ -z "$(find "$ROOT/cmd" "$ROOT/faucet" "$ROOT/go.mod" -newer "$BIN" -print -quit)" ]; then
@@ -134,9 +161,22 @@ args() {
   fi
   PW_SRC=$pw_src
 
+  local tok_args=()
+  TOKEN_SRC=off
+  case "$TOKEN" in
+    none|off) ;;
+    "") TOKEN=$(default_token)
+        if [ -n "$TOKEN" ]; then TOKEN_SRC="$TOKEN (from $TOKEN_DEPLOY)"; fi ;;
+    *) TOKEN_SRC=$TOKEN ;;
+  esac
+  if [ "$TOKEN_SRC" != off ]; then
+    tok_args=(--token "$TOKEN" --token-amount "$TOKEN_AMOUNT")
+    TOKEN_SRC="$TOKEN_SRC, $TOKEN_AMOUNT per claim"
+  fi
+
   mkdir -p "$DATA"
   # shellcheck disable=SC2206
-  CMD=("$BIN" --network "$NETWORK" --rpc "$RPC" --key "$KEY" "${pw_args[@]}"
+  CMD=("$BIN" --network "$NETWORK" --rpc "$RPC" --key "$KEY" "${pw_args[@]}" "${tok_args[@]}"
        --listen "$LISTEN" --state "$DATA/state.json" --explorer "$EXPLORER" $EXTRA_ARGS)
 }
 
@@ -145,6 +185,7 @@ banner() {
   echo "key:      $KEY"
   echo "password: $PW_SRC"
   echo "node:     $RPC"
+  echo "token:    $TOKEN_SRC"
 }
 
 url() { echo "http://${LISTEN/0.0.0.0/127.0.0.1}"; }
@@ -193,7 +234,10 @@ i=json.load(sys.stdin)
 print("network:  %s (chain %s)" % (i["network"], i["chainId"]))
 print("address:  %s" % i["address"])
 print("balance:  %s %s" % (i.get("balance", "node unreachable"), i["symbol"]))
-print("per claim: %s %s, block %s" % (i["amount"], i["symbol"], i.get("blockNumber", "-")))' ||
+print("per claim: %s %s, block %s" % (i["amount"], i["symbol"], i.get("blockNumber", "-")))
+t = i.get("token")
+if t:
+    print("token:    %s %s, %s per claim, faucet holds %s" % (t["symbol"], t["address"], t["amount"], t.get("balance", "?")))' ||
     echo "(not answering on $(url))"
 }
 
@@ -204,5 +248,5 @@ case "${1:-}" in
   restart) cmd_stop; cmd_start ;;
   status) cmd_status ;;
   logs) exec tail -n 50 -f "$LOG" ;;
-  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
