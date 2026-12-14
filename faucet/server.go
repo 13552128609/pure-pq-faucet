@@ -31,6 +31,7 @@ type Config struct {
 	Explorer        string   // base URL, e.g. https://explorer.example; "" = no links
 	TrustedProxies  []*net.IPNet
 	Token           *Token // optional ERC-20 also handed out; nil = coin only
+	UnlimitedLocal  bool   // requests from this machine skip PoW, cooldowns and the recipient balance cap
 }
 
 type Server struct {
@@ -133,8 +134,13 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		"cooldownSecs": int64(s.limiter.Cooldown / time.Second),
 		"ipClaims":     s.limiter.IPClaims,
 		"powBits":      s.pow.Bits,
+		"unlimited":    false,
 		"explorer":     s.cfg.Explorer,
 		"symbol":       "PQC",
+	}
+	if s.isLocal(r) {
+		out["unlimited"] = true
+		out["powBits"] = 0
 	}
 	if s.cfg.MaxRecipientBal != nil {
 		out["maxRecipientBalance"] = client.FormatCoin(s.cfg.MaxRecipientBal)
@@ -258,7 +264,8 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if s.pow.Bits > 0 {
+	local := s.isLocal(r)
+	if s.pow.Bits > 0 && !local {
 		if err := s.pow.Check(req.Challenge, addr, req.Nonce); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -288,18 +295,20 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ip := s.clientIP(r)
-	res, err := lim.Reserve(strings.ToLower(addr.Hex()), IPKey(ip))
-	if err != nil {
-		var el *ErrLimited
-		if errors.As(err, &el) {
-			el.Asset = symbol
+	var res *Reservation // nil for local requests: they are not counted
+	if !local {
+		if res, err = lim.Reserve(strings.ToLower(addr.Hex()), IPKey(ip)); err != nil {
+			var el *ErrLimited
+			if errors.As(err, &el) {
+				el.Asset = symbol
+			}
+			writeErr(w, http.StatusTooManyRequests, err.Error())
+			return
 		}
-		writeErr(w, http.StatusTooManyRequests, err.Error())
-		return
 	}
 	committed := false
 	defer func() {
-		if !committed {
+		if !committed && res != nil {
 			res.Release()
 		}
 	}()
@@ -317,7 +326,7 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 	if tok != nil {
 		maxRecv = tok.MaxRecipientBal
 	}
-	if maxRecv != nil {
+	if maxRecv != nil && !local {
 		var bal *big.Int
 		if tok != nil {
 			bal, err = tok.BalanceOf(ctx, s.c, addr)
@@ -374,10 +383,16 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	committed = true
-	if err := res.Commit(); err != nil {
-		log.Printf("claim %s: saving limiter state: %v", addr, err)
+	if res != nil {
+		if err := res.Commit(); err != nil {
+			log.Printf("claim %s: saving limiter state: %v", addr, err)
+		}
 	}
-	log.Printf("sent %s %s to %s (ip %s) tx %s nonce %d", format(amount), symbol, addr, ip, tx.Hash(), tx.Nonce())
+	src := ip.String()
+	if local {
+		src += ", local: unlimited"
+	}
+	log.Printf("sent %s %s to %s (ip %s) tx %s nonce %d", format(amount), symbol, addr, src, tx.Hash(), tx.Nonce())
 	out := map[string]any{"tx": tx.Hash().Hex(), "to": addr.Hex(), "amount": format(amount), "symbol": symbol}
 	if s.cfg.Explorer != "" {
 		out["link"] = strings.TrimRight(s.cfg.Explorer, "/") + "/tx/" + tx.Hash().Hex()
@@ -446,6 +461,31 @@ func (s *Server) clientIP(r *http.Request) net.IP {
 		}
 	}
 	return peer
+}
+
+// isLocal reports whether r comes straight from this machine: the TCP peer is
+// a loopback address and the request carries no proxy header. A reverse proxy
+// on the same host connects from loopback too, but adds X-Forwarded-For (or
+// Forwarded / X-Real-IP / Via), so proxied traffic from the internet is never
+// treated as local.
+func (s *Server) isLocal(r *http.Request) bool {
+	if !s.cfg.UnlimitedLocal {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return false
+	}
+	for _, h := range []string{"X-Forwarded-For", "Forwarded", "X-Real-IP", "Via", "X-Forwarded-Host"} {
+		if len(r.Header.Values(h)) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) trusted(ip net.IP) bool {

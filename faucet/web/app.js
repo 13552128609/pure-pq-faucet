@@ -131,7 +131,7 @@ async function loadInfo() {
   }
   $("net").textContent = info.network + " · chain ID " + info.chainId;
   $("f-amt").textContent = info.amount + " " + info.symbol;
-  $("f-limit").textContent = "1 per address per " + duration(info.cooldownSecs);
+  $("f-limit").textContent = info.unlimited ? "None (local access)" : "1 per address per " + duration(info.cooldownSecs);
   $("f-addr").textContent = info.address;
   $("f-bal").textContent = info.balance != null ? Number(info.balance).toLocaleString() + " " + info.symbol : "node unreachable";
   $("f-block").textContent = info.blockNumber != null ? "#" + info.blockNumber.toLocaleString() : "–";

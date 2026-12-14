@@ -9,6 +9,7 @@ PQ-Chain（纯抗量子链，代码在 [pure-pq-chain](../pure-pq-chain)）devne
 - 拒绝零地址、预编译和系统合约（`0x…fa01` 等，低于 `0x10000` 的地址）以及水龙头自己的地址
 - 转账由一个 goroutine 串行签名提交，nonce 每次取节点的 pending nonce（交易池同步接收并计入池内交易），并发领取不会撞 nonce；某账户在池里已有 64 笔待打包时，等出块后重试而不是失败
 - 先预留额度、发送成功才写入记录，发送失败自动退回额度
+- **本机访问不限制**：来自本机（`127.0.0.1` / `::1`）且没有代理头的请求不做工作量证明、不计冷却期和 IP 次数、不检查接收地址余额，可以无限次领取（网页"Limit"显示 "None (local access)"）；只受水龙头余额限制。经同机 nginx 转发的外部请求带 `X-Forwarded-For`，不算本机，照常限制。`--unlimited-local=false` 关闭
 - 可选同时发放 ERC-20 测试代币（PUSDT，PQ USDT，6 位小数），默认每次 **1000 个**：网页上选"10 PQC"或"1000 PUSDT"；代币从水龙头账户自己的代币余额里 `transfer`（不增发），gas 用 PQC 支付；代币和 PQC 的冷却期分开计算（同一地址 24 小时内两种各领一次），见下文[发放 PUSDT 代币](#发放-pusdt-代币)
 
 ## 构建
@@ -199,6 +200,7 @@ systemd 不展开通配符，`--key` 要写完整文件名。然后 `systemctl e
 | `--state` | `faucet-state.json` | 领取记录文件；空 = 只在内存 |
 | `--explorer` | | 区块浏览器地址，网页和接口返回 `/tx/<hash>` 链接 |
 | `--trusted-proxies` | `127.0.0.1/32,::1/128` | 信任其 `X-Forwarded-For` 的反向代理网段 |
+| `--unlimited-local` | `true` | 本机（loopback、无 `X-Forwarded-For` / `Forwarded` / `X-Real-IP` / `Via` 头）请求不做 PoW、不限次数、不查接收地址余额 |
 | `--token` | | 同时发放的 ERC-20 合约地址（如 PUSDT）；空 = 只发 PQC |
 | `--token-amount` | `1000` | 每次发放的代币数（按合约的 decimals 换算） |
 | `--token-max-recipient-balance` | `10000` | 接收地址代币余额达到此值时拒绝；空 = 不限 |

@@ -55,6 +55,7 @@ func run() error {
 	tokenS := flag.String("token", "", "ERC-20 contract to also hand out (e.g. PUSDT), paid from the faucet's own token balance; empty = coin only")
 	tokenAmountS := flag.String("token-amount", "1000", "tokens per claim")
 	tokenMaxRecvS := flag.String("token-max-recipient-balance", "10000", "refuse addresses already holding this many tokens; empty = no limit")
+	unlimitedLocal := flag.Bool("unlimited-local", true, "requests from this machine (loopback, no proxy headers) skip PoW, cooldowns and the recipient balance cap")
 	flag.Parse()
 
 	wantID, ok := networks[*network]
@@ -156,7 +157,7 @@ func run() error {
 	sender := faucet.NewSender(c, key, chainID, gasPrice, period, *queue)
 	srv := faucet.NewServer(faucet.Config{
 		Network: *network, ChainID: chainID, Amount: amount, MaxRecipientBal: maxRecv, Reserve: reserve,
-		Explorer: *explorer, TrustedProxies: trusted, Token: token,
+		Explorer: *explorer, TrustedProxies: trusted, Token: token, UnlimitedLocal: *unlimitedLocal,
 	}, c, key.Address(), sender, limiter, tokLim, faucet.NewPoW(*powBits, 10*time.Minute))
 
 	log.Printf("faucet %s (%s) on %s chain %s: balance %s PQC, %s PQC per claim, cooldown %s, pow %d bits",

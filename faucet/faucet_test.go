@@ -132,3 +132,30 @@ func TestClientIP(t *testing.T) {
 		t.Fatalf("got %s", got)
 	}
 }
+
+func TestIsLocal(t *testing.T) {
+	s := &Server{cfg: Config{UnlimitedLocal: true}}
+	req := func(remote string, hdr ...string) bool {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = remote
+		for i := 0; i+1 < len(hdr); i += 2 {
+			r.Header.Set(hdr[i], hdr[i+1])
+		}
+		return s.isLocal(r)
+	}
+	if !req("127.0.0.1:5000") || !req("[::1]:5000") {
+		t.Fatal("loopback not local")
+	}
+	if req("192.168.1.9:5000") || req("8.8.8.8:5000") {
+		t.Fatal("remote treated as local")
+	}
+	for _, h := range []string{"X-Forwarded-For", "Forwarded", "X-Real-IP", "Via", "X-Forwarded-Host"} {
+		if req("127.0.0.1:5000", h, "1.2.3.4") {
+			t.Fatalf("proxied request (%s) treated as local", h)
+		}
+	}
+	s.cfg.UnlimitedLocal = false
+	if req("127.0.0.1:5000") {
+		t.Fatal("local treated as unlimited with the option off")
+	}
+}
