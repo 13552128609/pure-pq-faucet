@@ -28,23 +28,36 @@ go test ./...
 ./scripts/faucet.sh stop       # 停止；restart 重启；run 前台运行（给 systemd / docker 用）
 ```
 
-默认读取本机 `../pure-pq-chain/devnet7`（`pqwallet init` / `devnet.sh` 生成的目录）：
+**启动时先确认网络目录**：在终端里运行 `start` / `run` 时，脚本先显示默认网络目录 `../pure-pq-chain/devnet7`（`pqwallet init` / `devnet.sh` 生成的目录）以及里面找到了什么，直接回车使用默认目录，或输入另一个目录（不存在会再问一次）。不需要设置任何环境变量：
 
-| 读什么 | 默认 | 覆盖方式 |
+```
+$ ./scripts/faucet.sh start
+Network directory (genesis.json, keystore/, password.txt):
+  default: /home/jacob/wanchain/pure-pq-chain/devnet7
+           genesis.json found, keystore 3 file(s), password.txt found
+Press Enter to use the default, or type another directory: ~/pq-testnet
+  using:   /home/jacob/pq-testnet (genesis.json found, keystore 1 file(s), password.txt missing)
+password file not found: /home/jacob/pq-testnet/password.txt
+Enter the keystore password for UTC--....json:
+network:  testnet (/home/jacob/pq-testnet/genesis.json)
+...
+started (pid 12345): http://127.0.0.1:9545
+```
+
+从选定的目录中读取：
+
+| 读什么 | 默认 | 也可以用环境变量指定（指定后不再询问） |
 | --- | --- | --- |
 | 网络 | `genesis.json` 里的 chainId：7777 → devnet，9999 → testnet，8888（mainnet）拒绝 | `GENESIS=...` |
 | 水龙头账户 | `keystore/` 下按文件名排序的**第一个**文件（即最早生成的账户） | `KEY=...` |
 | 密码 | `password.txt` | `PASSWORD_FILE=...` 或 `PQ_PASSWORD=...` |
-| 目录 | `../pure-pq-chain/devnet7` | `NET_DIR=...`（一次换掉上面三项的默认位置） |
+| 目录 | `../pure-pq-chain/devnet7` | `NET_DIR=...` |
+
+**缺文件时提示输入**：选定的目录里找不到 genesis 或 keystore 时提示输入文件路径（路径不存在会再问一次），找不到密码文件时提示输入密码（不回显，只传给本次启动的进程，不写入磁盘）。
+
+**不在终端里运行**（systemd、cron、管道）时不询问任何问题：直接使用默认目录（或 `NET_DIR`），缺文件时报错并说明该设置哪个变量。
 
 其他设置：`RPC`（默认 `http://127.0.0.1:8545`）、`LISTEN`（默认 `127.0.0.1:9545`）、`EXPLORER`、`DATA`（领取记录、日志、pid 文件，默认 `./faucet-data`）、`EXTRA_ARGS`（其他 pqfaucet 参数，如 `"--amount 5 --pow-bits 16"`）。
-
-**缺文件时提示输入**：在终端里运行时，找不到 genesis 或 keystore 会提示输入路径（路径不存在会再问一次），找不到密码文件会提示输入密码（不回显，只传给本次启动的进程，不写入磁盘）。不在终端里运行（systemd、cron、管道）时不会等待输入，直接报错并说明该设置哪个变量。
-
-```bash
-NET_DIR=~/pq-testnet RPC=http://127.0.0.1:8545 EXPLORER=https://<浏览器域名> ./scripts/faucet.sh start   # testnet 示例
-KEY=~/pq-faucet/key/UTC--xxx.json ./scripts/faucet.sh start                                             # 指定账户，密码现场输入
-```
 
 下面是不用脚本、手动启动的方式。
 

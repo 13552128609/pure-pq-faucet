@@ -9,7 +9,8 @@
 #   ./scripts/faucet.sh logs          follow the log
 #
 # Settings (environment variables; every one is optional):
-#   NET_DIR=../pure-pq-chain/devnet7      directory holding genesis.json, keystore/ and password.txt
+#   NET_DIR=../pure-pq-chain/devnet7      directory holding genesis.json, keystore/ and password.txt;
+#                                         in a terminal, start/run show it and ask whether to use another
 #   GENESIS=$NET_DIR/genesis.json         its chainId picks --network (7777 devnet, 9999 testnet; 8888 refused)
 #   KEY=<first file in $NET_DIR/keystore> faucet keystore
 #   PASSWORD_FILE=$NET_DIR/password.txt   keystore password
@@ -19,9 +20,10 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+NET_DIR_SET=${NET_DIR:+1}
 NET_DIR=$(realpath -m "${NET_DIR:-$ROOT/../pure-pq-chain/devnet7}")
-GENESIS=$(realpath -m "${GENESIS:-$NET_DIR/genesis.json}")
-PASSWORD_FILE=$(realpath -m "${PASSWORD_FILE:-$NET_DIR/password.txt}")
+GENESIS_SET=${GENESIS:-}
+PASSWORD_FILE_SET=${PASSWORD_FILE:-}
 [ -z "${KEY:-}" ] || KEY=$(realpath -m "$KEY")
 RPC=${RPC:-http://127.0.0.1:8545}
 LISTEN=${LISTEN:-127.0.0.1:9545}
@@ -48,6 +50,36 @@ ask_file() {
     echo "  no such file: $v" >&2
   done
   printf -v "$var" '%s' "$(realpath "$v")"
+}
+
+describe_dir() { # one line: what the faucet would use from directory $1
+  local d=$1 n=0 g=missing p=missing
+  [ -f "$d/genesis.json" ] && g=found
+  [ -f "$d/password.txt" ] && p=found
+  [ -d "$d/keystore" ] && n=$(find "$d/keystore" -maxdepth 1 -type f -name '*.json' | wc -l)
+  echo "genesis.json $g, keystore $n file(s), password.txt $p"
+}
+
+# choose_net_dir: in a terminal, show the default network directory and let the
+# user press Enter to keep it or type another one. Skipped when NET_DIR was set,
+# or when not on a terminal (the default is used).
+choose_net_dir() {
+  [ -z "$NET_DIR_SET" ] && tty_ok || return 0
+  local v
+  echo "Network directory (genesis.json, keystore/, password.txt):" >&2
+  echo "  default: $NET_DIR" >&2
+  echo "           $(describe_dir "$NET_DIR")" >&2
+  while :; do
+    read -r -e -p "Press Enter to use the default, or type another directory: " v </dev/tty || die "no input"
+    [ -n "$v" ] || break
+    v=${v/#\~/$HOME}
+    if [ -d "$v" ]; then
+      NET_DIR=$(realpath "$v")
+      echo "  using:   $NET_DIR ($(describe_dir "$NET_DIR"))" >&2
+      break
+    fi
+    echo "  no such directory: $v" >&2
+  done
 }
 
 first_key() { # first keystore file by name (= oldest, the names start with the creation time)
@@ -77,6 +109,9 @@ build() { # skipped when the binary is newer than every source file (BUILD=1 for
 }
 
 args() {
+  choose_net_dir
+  GENESIS=$(realpath -m "${GENESIS_SET:-$NET_DIR/genesis.json}")
+  PASSWORD_FILE=$(realpath -m "${PASSWORD_FILE_SET:-$NET_DIR/password.txt}")
   [ -f "$GENESIS" ] || ask_file GENESIS "genesis file (genesis.json)" "set NET_DIR or GENESIS"
   NETWORK=$(network)
 
@@ -169,5 +204,5 @@ case "${1:-}" in
   restart) cmd_stop; cmd_start ;;
   status) cmd_status ;;
   logs) exec tail -n 50 -f "$LOG" ;;
-  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
