@@ -9,7 +9,7 @@ PQ-Chain（纯抗量子链，代码在 [pure-pq-chain](../pure-pq-chain)）devne
 - 拒绝零地址、预编译和系统合约（`0x…fa01` 等，低于 `0x10000` 的地址）以及水龙头自己的地址
 - 转账由一个 goroutine 串行签名提交，nonce 每次取节点的 pending nonce（交易池同步接收并计入池内交易），并发领取不会撞 nonce；某账户在池里已有 64 笔待打包时，等出块后重试而不是失败
 - 先预留额度、发送成功才写入记录，发送失败自动退回额度
-- **本机访问不限制**：来自本机（`127.0.0.1` / `::1`）且没有代理头的请求不做工作量证明、不计冷却期和 IP 次数、不检查接收地址余额，可以无限次领取（网页"Limit"显示 "None (local access)"）；只受水龙头余额限制。经同机 nginx 转发的外部请求带 `X-Forwarded-For`，不算本机，照常限制。`--unlimited-local=false` 关闭
+- **本机访问不限制**：在水龙头所在机器上访问（`127.0.0.1` / `::1`）可以无限次领取，不做工作量证明、不计冷却期、不查接收地址余额；外部访问照常限制。见下文[本机访问不限制](#本机访问不限制)
 - 可选同时发放 ERC-20 测试代币（PUSDT，PQ USDT，6 位小数），默认每次 **1000 个**：网页上选"10 PQC"或"1000 PUSDT"；代币从水龙头账户自己的代币余额里 `transfer`（不增发），gas 用 PQC 支付；代币和 PQC 的冷却期分开计算（同一地址 24 小时内两种各领一次），见下文[发放 PUSDT 代币](#发放-pusdt-代币)
 
 ## 构建
@@ -84,6 +84,49 @@ PUSDT 合约在 [pure-pq-dapp/pq-usdt](../pure-pq-dapp/pq-usdt)，部署者（ow
 - 代币余额不足或水龙头 PQC 不够付 gas 时，网页上代币选项显示"已发完"；PQC 选项不受影响
 - 一次代币转账约 55,000 gas（devnet 1 gwei 下约 0.000055 PQC）
 
+## 本机访问不限制
+
+在水龙头所在的机器上访问时（浏览器打开 `http://127.0.0.1:9545`，或本机脚本调用接口），**不做任何限制，可以无限次领取** PQC 和 PUSDT，方便本机开发、测试脚本批量给账户打币。默认开启。
+
+本机请求跳过：
+
+| 限制 | 外部访问 | 本机访问 |
+| --- | --- | --- |
+| 工作量证明（PoW） | 要做 | 不做（`/api/info` 返回 `powBits: 0`，网页直接提交） |
+| 同一地址冷却期（默认 24 小时） | 每种资产一次 | 不限，也不写入领取记录 |
+| 同一 IP 次数（默认 3 次） | 限制 | 不限 |
+| 接收地址已有余额（100 PQC / 10000 PUSDT） | 超过就拒绝 | 不检查 |
+| 水龙头余额 | 不够就停发 | **同样停发**（唯一仍然有效的限制） |
+
+网页上的 "Limit" 一栏显示 `None (local access)`，`/api/info` 返回 `"unlimited": true`，日志里这类发放标注 `local: unlimited`。
+
+本机脚本直接调用，不需要 challenge 和 nonce：
+
+```bash
+# 领 10 PQC
+curl -s http://127.0.0.1:9545/api/claim -H 'Content-Type: application/json' \
+    -d '{"address":"0x收款地址"}'
+# 领 1000 PUSDT
+curl -s http://127.0.0.1:9545/api/claim -H 'Content-Type: application/json' \
+    -d '{"address":"0x收款地址","asset":"token"}'
+# 给同一地址连领 5 次
+for i in 1 2 3 4 5; do
+  curl -s http://127.0.0.1:9545/api/claim -H 'Content-Type: application/json' -d '{"address":"0x收款地址"}'; echo
+done
+```
+
+**怎样才算"本机"**：TCP 连接来自 loopback 地址（`127.0.0.1`、`::1`），并且请求里没有任何代理头（`X-Forwarded-For`、`Forwarded`、`X-Real-IP`、`Via`、`X-Forwarded-Host`）。
+
+| 访问方式 | 算本机吗 |
+| --- | --- |
+| 本机浏览器 / curl 访问 `127.0.0.1:9545` 或 `localhost:9545` | 算 |
+| 用 `ssh -L 9545:127.0.0.1:9545` 隧道从别的电脑访问 | 算（连接由本机 sshd 发起；能登录这台机器的人本来就能用水龙头密钥） |
+| 同一局域网用本机 IP（如 `192.168.x.x:9545`，需 `--listen 0.0.0.0:9545`） | 不算 |
+| 经同机 nginx 转发的外部访问 | 不算：nginx 按下文配置会加 `X-Forwarded-For` |
+| 水龙头跑在 Docker 里、通过端口映射访问 | 不算：容器看到的对端是网桥地址，不是 loopback |
+
+**对外服务时注意**：反向代理**必须**加 `X-Forwarded-For`（下文 nginx 配置里的 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`）。如果漏掉这一行，所有外部请求在水龙头看来都是"来自本机、无代理头"，就全部不受限制。不放心或者用的代理不能保证加这个头时，用 `--unlimited-local=false` 关掉本功能（一键脚本：`EXTRA_ARGS="--unlimited-local=false"`），关掉后本机访问和外部访问一样受限。
+
 ## 启动：devnet（本机开发）
 
 devnet 的 genesis 已给几个账户预分配了余额，直接拿其中一个当水龙头账户即可。
@@ -108,7 +151,7 @@ go build -o bin/ ./cmd/pqfaucet
 浏览器打开 `http://127.0.0.1:9545`。
 
 - `--key` 换成 `create.log` 里任意一个 `account` 的 keystore；**不要用 `validator*` 目录下的验证者密钥**
-- 本机反复测试时可放宽限制：`--cooldown 1m --ip-claims 0 --pow-bits 0`
+- 本机访问本来就不限次数（见[本机访问不限制](#本机访问不限制)）；要在本机测试限频本身时，加 `--unlimited-local=false --cooldown 1m`
 - 重建 devnet（`devnet.sh reset`）后账户地址会变，`--key` 要跟着换，旧的 `--state` 文件可以删掉
 - devnet 端口改过（`HTTP_BASE`）时，`--rpc` 跟着改
 
@@ -218,6 +261,8 @@ location / {
     proxy_read_timeout 180s;   # 领取请求要等签名和提交，SLH-DSA-128s 约 1–2 秒，排队时更久
 }
 ```
+
+`X-Forwarded-For` 这一行不能省：nginx 从 127.0.0.1 连水龙头，少了这个头，外部请求会被当成本机访问而不受任何限制（见[本机访问不限制](#本机访问不限制)）。
 
 ## HTTP 接口
 
