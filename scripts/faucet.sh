@@ -133,7 +133,7 @@ build() { # skipped when the binary is newer than every source file (BUILD=1 for
     return 0
   fi
   echo "building $BIN ..."
-  (cd "$ROOT" && GOPROXY=${GOPROXY:-https://goproxy.cn,direct} go build -o bin/ ./cmd/pqfaucet)
+  (cd "$ROOT" && GOPROXY=${GOPROXY:-https://goproxy.cn,direct} go build -buildvcs=false -o bin/ ./cmd/pqfaucet)
 }
 
 args() {
@@ -240,9 +240,10 @@ cmd_update2() {
 
   # Always rebuild (Go's build cache makes it quick; this also picks up changes
   # in ../pure-pq-chain), into a temporary file so a failed build leaves the old
-  # binary in place. Go builds are reproducible: same bytes = nothing changed.
+  # binary in place. Builds are reproducible (no VCS stamp, so commits that
+  # touch only docs or scripts give the same bytes): same bytes = no restart.
   echo "building $BIN ..."
-  (cd "$ROOT" && GOPROXY=${GOPROXY:-https://goproxy.cn,direct} go build -o "$BIN.new" ./cmd/pqfaucet) ||
+  (cd "$ROOT" && GOPROXY=${GOPROXY:-https://goproxy.cn,direct} go build -buildvcs=false -o "$BIN.new" ./cmd/pqfaucet) ||
     { rm -f "$BIN.new"; die "build failed; the old binary and the running faucet are untouched"; }
   if [ -f "$BIN" ] && cmp -s "$BIN" "$BIN.new"; then
     rm -f "$BIN.new"
