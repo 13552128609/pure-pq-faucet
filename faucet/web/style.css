@@ -11,8 +11,9 @@
 body { margin: 0; background: var(--bg); color: var(--fg);
   font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 main { max-width: 560px; margin: 0 auto; padding: 48px 16px; }
-h1 { margin: 0; font-size: 28px; letter-spacing: -0.01em; }
-.sub { margin: 4px 0 28px; color: var(--muted); }
+h1 { margin: 0; font-size: 28px; letter-spacing: -0.01em; display: flex; align-items: center; gap: 12px; }
+.logo { flex: none; width: 40px; height: 40px; border-radius: 10px; box-shadow: 0 2px 8px rgba(35, 87, 216, .3); }
+.sub { margin: 6px 0 28px 52px; color: var(--muted); }
 form { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
 label { display: block; font-weight: 600; margin-bottom: 8px; }
 input { width: 100%; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
