@@ -7,6 +7,7 @@
 #   ./scripts/faucet.sh stop
 #   ./scripts/faucet.sh status        pid, faucet address, balance, URL
 #   ./scripts/faucet.sh logs          follow the log
+#   ./scripts/faucet.sh update        git pull, rebuild, restart if running (same arguments as before)
 #
 # Settings (environment variables; every one is optional):
 #   NET_DIR=../pure-pq-chain/devnet7      directory holding genesis.json, keystore/ and password.txt;
@@ -195,6 +196,11 @@ cmd_start() {
   build
   args
   banner
+  launch
+}
+
+launch() { # start CMD in the background and wait until it answers
+  mkdir -p "$DATA"
   nohup "${CMD[@]}" >>"$LOG" 2>&1 &
   echo $! >"$PID"
   for _ in $(seq 1 30); do # wait until it answers, or report why it exited
@@ -207,6 +213,69 @@ cmd_start() {
     sleep 1
   done
   echo "started (pid $(cat "$PID")): $(url)   log: $LOG"
+}
+
+# update: pull the latest code, then re-run the (possibly new) script for the
+# rest, so bash never keeps executing a file that git just rewrote.
+cmd_update() {
+  cd "$ROOT"
+  local old
+  old=$(git rev-parse HEAD)
+  echo "pulling $(git rev-parse --abbrev-ref HEAD) from $(git remote get-url origin) ..."
+  git pull --ff-only --no-rebase ||
+    die "git pull failed: local commits or edits conflict with the update; resolve them (git status) and rerun"
+  exec "$ROOT/scripts/faucet.sh" _update2 "$old"
+}
+
+cmd_update2() {
+  local old=$1 new
+  cd "$ROOT"
+  new=$(git rev-parse HEAD)
+  if [ "$old" = "$new" ]; then
+    echo "code already up to date ($(git log -1 --format='%h %s'))"
+  else
+    echo "updated $(git rev-parse --short "$old")..$(git rev-parse --short "$new"):"
+    git log --format='  %h %s' "$old..$new"
+  fi
+
+  # Always rebuild (Go's build cache makes it quick; this also picks up changes
+  # in ../pure-pq-chain), into a temporary file so a failed build leaves the old
+  # binary in place. Go builds are reproducible: same bytes = nothing changed.
+  echo "building $BIN ..."
+  (cd "$ROOT" && GOPROXY=${GOPROXY:-https://goproxy.cn,direct} go build -o "$BIN.new" ./cmd/pqfaucet) ||
+    { rm -f "$BIN.new"; die "build failed; the old binary and the running faucet are untouched"; }
+  if [ -f "$BIN" ] && cmp -s "$BIN" "$BIN.new"; then
+    rm -f "$BIN.new"
+    echo "binary unchanged"
+  else
+    mv -f "$BIN.new" "$BIN"
+    echo "binary updated"
+  fi
+
+  if ! running; then
+    echo "faucet not running (no live pid in $PID); start it with: scripts/faucet.sh start"
+    return 0
+  fi
+  local p; p=$(cat "$PID")
+  mapfile -d '' -t CMD <"/proc/$p/cmdline"
+  for i in "${!CMD[@]}"; do [ "${CMD[$i]}" = --listen ] && LISTEN=${CMD[$((i + 1))]}; done
+  if cmp -s "$BIN" "/proc/$p/exe"; then # the running process is already this binary
+    echo "faucet already runs this build; keeps running (pid $p) at $(url)"
+    return 0
+  fi
+  # Restart with exactly the arguments it was started with.
+  CMD[0]=$BIN
+  local a has_pw=0
+  for a in "${CMD[@]}"; do [ "$a" = --password-file ] && has_pw=1; done
+  if [ "$has_pw" = 0 ] && [ -z "${PQ_PASSWORD+x}" ]; then
+    tty_ok || die "the faucet was started without --password-file; set PQ_PASSWORD to restart it"
+    read -r -s -p "Keystore password (the faucet was started without a password file): " PQ_PASSWORD </dev/tty || die "no input"
+    echo >&2
+    export PQ_PASSWORD
+  fi
+  echo "restarting (pid $p) with the same arguments ..."
+  cmd_stop
+  launch
 }
 
 cmd_run() {
@@ -247,6 +316,9 @@ case "${1:-}" in
   stop) cmd_stop ;;
   restart) cmd_stop; cmd_start ;;
   status) cmd_status ;;
+  update) cmd_update ;;
+  _update2) cmd_update2 "${2:?}" ;;
   logs) exec tail -n 50 -f "$LOG" ;;
-  *) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
+exit

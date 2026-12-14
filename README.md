@@ -28,6 +28,7 @@ go test ./...
 ./scripts/faucet.sh status     # 进程、水龙头地址、余额、当前高度
 ./scripts/faucet.sh logs       # 跟踪日志（每次发放一行）
 ./scripts/faucet.sh stop       # 停止；restart 重启；run 前台运行（给 systemd / docker 用）
+./scripts/update.sh            # 更新：git pull + 重新编译 + 正在运行时用原参数重启（同 faucet.sh update）
 ```
 
 **启动时先确认网络目录**：在终端里运行 `start` / `run` 时，脚本先显示默认网络目录 `../pure-pq-chain/devnet7`（`pqwallet init` / `devnet.sh` 生成的目录）以及里面找到了什么，直接回车使用默认目录，或输入另一个目录（不存在会再问一次）。不需要设置任何环境变量：
@@ -61,6 +62,38 @@ started (pid 12345): http://127.0.0.1:9545
 **不在终端里运行**（systemd、cron、管道）时不询问任何问题：直接使用默认目录（或 `NET_DIR`），缺文件时报错并说明该设置哪个变量。
 
 其他设置：`RPC`（默认 `http://127.0.0.1:8545`）、`LISTEN`（默认 `127.0.0.1:9545`）、`EXPLORER`、`DATA`（领取记录、日志、pid 文件，默认 `./faucet-data`）、`EXTRA_ARGS`（其他 pqfaucet 参数，如 `"--amount 5 --pow-bits 16"`）。
+
+### 更新：`scripts/update.sh`
+
+`start` 只会在源码比二进制新时重新编译，**不会拉取代码**，水龙头已在运行时也不会重启。要更新到 GitHub 上的最新版本，运行：
+
+```bash
+./scripts/update.sh
+```
+
+它依次做：
+
+1. `git pull --ff-only`，并列出这次拉下来的提交；本地有和更新冲突的修改或提交时停止，提示先处理（`git status`），什么都不改
+2. 重新编译（Go 有编译缓存，没有变化时很快；`../pure-pq-chain` 改动也会被编进去）。先编译到临时文件，**编译失败时旧的二进制和正在运行的水龙头都不动**
+3. 水龙头正在运行、且运行的不是这个新二进制时，用**和上次启动完全相同的参数**重启（从进程命令行读取：网络目录、keystore、端口、代币等都不变，不会再问目录），等到能访问后打印地址；二进制没有变化时不重启
+4. 没在运行时只更新代码和二进制，提示用 `start` 启动
+
+```
+$ ./scripts/update.sh
+pulling main from https://github.com/13552128609/pure-pq-faucet.git ...
+updated 3dd55d5..6a1b2c3:
+  6a1b2c3 ...
+building .../bin/pqfaucet ...
+binary updated
+restarting (pid 712357) with the same arguments ...
+stopped
+started (pid 720001): http://127.0.0.1:9545   log: .../faucet-data/pqfaucet.log
+```
+
+- 上次启动时密码是手动输入或用 `PQ_PASSWORD` 给的（没有 `--password-file`）：在终端里会再提示输入一次密码；非终端运行时需要设置 `PQ_PASSWORD`
+- 只拉取水龙头仓库，不更新 `../pure-pq-chain`；链代码要更新时先在那个目录 `git pull`，再运行 `update.sh`
+- 重启有几秒钟不可访问；领取记录在 `faucet-data/` 里，不受影响
+- 用 systemd 管理（没有用 `faucet.sh start` 启动）时，`update.sh` 只更新代码和 `bin/pqfaucet`，然后自己 `systemctl restart pqfaucet`（`ExecStart` 指向别处的二进制时先复制过去）
 
 下面是不用脚本、手动启动的方式。
 
